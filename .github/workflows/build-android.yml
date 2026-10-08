@@ -1,0 +1,72 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'android-v*'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Init Capacitor Android shell
+        run: |
+          npx cap add android || echo "android platform already present"
+          npx cap sync android
+
+      - name: Inject BLE + location permissions
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          if ! grep -q "BLUETOOTH_SCAN" "$MANIFEST"; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          t = p.read_text()
+          perms = '''
+          <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+          <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+          <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+          <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+          <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+          <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+          <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+          '''
+          t = t.replace('<application', perms + '\n    <application', 1)
+          p.write_text(t)
+          print('permissions injected')
+          PY
+          fi
+          grep -c "BLUETOOTH_SCAN" "$MANIFEST"
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProxiCore-POINT-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 90
