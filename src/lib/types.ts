@@ -26,7 +26,7 @@ export interface Observation {
   rssi: number;
   txPower?: number; // calibrated TX power when present
   dist?: number; // metres, RSSI path-loss estimate
-  bearing?: number; // degrees — source-reported only (never derived)
+  bearing?: number; // degrees — target bearing supplied by import / AoA-capable hardware only
   lat?: number; // scanner position
   lon?: number;
   manufacturer?: string; // trimmed payload summary
@@ -49,7 +49,7 @@ export interface Identity {
   rssiSum: number;
   distLast?: number;
   distMin?: number;
-  bearing?: number; // last source-reported bearing
+  bearing?: number; // last verified target bearing
   lat?: number; // last scanner position
   lon?: number;
   names: string[];

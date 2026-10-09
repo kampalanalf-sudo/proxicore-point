@@ -4,12 +4,18 @@
 // Web shell: navigator.bluetooth.requestLEScan (Chrome/Edge, HTTPS or localhost,
 // experimental flag may be required). No simulated devices — errors are shown, never faked.
 
-import { BleClient } from '@capacitor-community/bluetooth-le';
+import { BleClient, ScanMode } from '@capacitor-community/bluetooth-le';
 import { Capacitor } from '@capacitor/core';
 import type { Observation } from './types';
 import { hashStr, rssiToDistance, toHex } from './util';
 
 export type AdvHandler = (partial: Omit<Observation, 'id' | 'ts' | 'source'>) => void;
+
+/** Calibration selected by the operator for the live RSSI range estimate. */
+export interface ScanCalibration {
+  pathLossN: number;
+  measuredPower: number;
+}
 
 interface AdvInput {
   deviceId?: string;
@@ -49,7 +55,9 @@ export function parseAdvertisement(a: AdvInput, pathLossN = 2, measuredPower = -
   if (a.name) o.name = a.name;
   if (a.deviceId) o.deviceId = a.deviceId;
   if (a.address) o.address = a.address;
-  if (typeof a.txPower === 'number' && isFinite(a.txPower)) o.txPower = a.txPower;
+  // Android reports 127 when the AD TX-power field is unavailable. It is not a
+  // calibration value and must never override the operator's measured-power value.
+  if (typeof a.txPower === 'number' && isFinite(a.txPower) && a.txPower < 0 && a.txPower >= -127) o.txPower = a.txPower;
 
   const payloadParts: string[] = [];
 
@@ -83,7 +91,11 @@ export function parseAdvertisement(a: AdvInput, pathLossN = 2, measuredPower = -
     o.payloadHash = hashStr(payload);
   }
 
-  o.dist = rssiToDistance(a.rssi, o.txPower, pathLossN || 2) || rssiToDistance(a.rssi, measuredPower, pathLossN || 2);
+  // A calibrated iBeacon/Eddystone reference wins; otherwise use the operator's
+  // configured reference. The previous implementation always fell back to -59 dBm
+  // before it reached measuredPower, so changing the distance setting had no effect.
+  const referencePower = typeof o.txPower === 'number' && o.txPower < 0 && o.txPower >= -127 ? o.txPower : measuredPower;
+  o.dist = rssiToDistance(a.rssi, referencePower, pathLossN);
   return o;
 }
 
@@ -93,6 +105,8 @@ export class BleScanner {
   private webListener: ((ev: Event) => void) | null = null;
   private webBt: EventTarget | null = null;
   private handler: AdvHandler = () => undefined;
+  private calibration: ScanCalibration = { pathLossN: 2, measuredPower: -59 };
+  private rssiEma = new Map<string, number>();
 
   get isRunning(): boolean {
     return this.running;
@@ -106,9 +120,27 @@ export class BleScanner {
     }
   }
 
-  async start(handler: AdvHandler): Promise<void> {
+  private smoothRssi(key: string | undefined, rssi: number): number {
+    if (!key) return rssi;
+    const before = this.rssiEma.get(key);
+    // RSSI jumps by several dB from packet to packet. A short EMA gives the
+    // distance ring a usable live estimate without hiding a genuine approach.
+    const next = before === undefined ? rssi : before + 0.35 * (rssi - before);
+    this.rssiEma.set(key, next);
+    return next;
+  }
+
+  async start(handler: AdvHandler, calibration: Partial<ScanCalibration> = {}): Promise<void> {
     if (this.running) return;
     this.handler = handler;
+    this.calibration = {
+      pathLossN: typeof calibration.pathLossN === 'number' && isFinite(calibration.pathLossN) && calibration.pathLossN > 0 ? calibration.pathLossN : 2,
+      measuredPower:
+        typeof calibration.measuredPower === 'number' && isFinite(calibration.measuredPower) && calibration.measuredPower < 0
+          ? calibration.measuredPower
+          : -59,
+    };
+    this.rssiEma.clear();
     if (this.isAndroid()) {
       await this.startNative();
     } else {
@@ -124,9 +156,19 @@ export class BleScanner {
       throw new Error(`BLE initialisation failed (${(e as Error).message}). Enable Bluetooth and grant nearby-device permission.`);
     }
     try {
-      await BleClient.requestLEScan({}, (result) => {
-        // Plugin shape: rssi/txPower are TOP-LEVEL on the scan result on Android;
-        // parsed AD structures live under result.advertisement. Read both defensively.
+      await BleClient.requestLEScan(
+        {
+          // The plugin defaults to one callback per device. That freezes the RSSI
+          // (and therefore the range) at the first packet; live ranging needs every
+          // advertisement while the foreground scanner is running.
+          allowDuplicates: true,
+          scanMode: ScanMode.SCAN_MODE_LOW_LATENCY,
+          allowExtendedAdvertising: true,
+        },
+        (result) => {
+        // Plugin shape: rssi/txPower and parsed AD structures are TOP-LEVEL on
+        // current Android plugin results. Retain the nested fallback for APKs that
+        // were built against older plugin versions.
         const r = result as unknown as {
           device?: { deviceId?: string; name?: string };
           localName?: string;
@@ -142,21 +184,28 @@ export class BleScanner {
             serviceData?: unknown;
           };
         };
-        const a = r.advertisement ?? {};
-        const rssi = typeof r.rssi === 'number' ? r.rssi : typeof a.rssi === 'number' ? a.rssi : NaN;
-        if (!isFinite(rssi)) return; // never emit placeholder RSSI values
-        this.handler(
-          parseAdvertisement({
-            deviceId: r.device?.deviceId,
-            address: r.device?.deviceId,
-            name: r.device?.name ?? a.localName ?? r.localName,
-            rssi,
-            txPower: typeof a.txPower === 'number' ? a.txPower : typeof r.txPower === 'number' ? r.txPower : undefined,
-            manufacturerData: a.manufacturerData ?? r.manufacturerData,
-            serviceData: a.serviceData ?? r.serviceData,
-          }),
-        );
-      });
+          const a = r.advertisement ?? {};
+          const rawRssi = typeof r.rssi === 'number' ? r.rssi : typeof a.rssi === 'number' ? a.rssi : NaN;
+          if (!isFinite(rawRssi) || rawRssi >= 0 || rawRssi < -127) return; // never emit placeholder RSSI values
+          const deviceId = r.device?.deviceId;
+          const rssi = this.smoothRssi(deviceId, rawRssi);
+          this.handler(
+            parseAdvertisement(
+              {
+                deviceId,
+                address: deviceId,
+                name: r.device?.name ?? a.localName ?? r.localName,
+                rssi,
+                txPower: typeof a.txPower === 'number' ? a.txPower : typeof r.txPower === 'number' ? r.txPower : undefined,
+                manufacturerData: a.manufacturerData ?? r.manufacturerData,
+                serviceData: a.serviceData ?? r.serviceData,
+              },
+              this.calibration.pathLossN,
+              this.calibration.measuredPower,
+            ),
+          );
+        },
+      );
     } catch (e) {
       throw new Error(`Scan request rejected: ${(e as Error).message}`);
     }
@@ -171,7 +220,7 @@ export class BleScanner {
       throw new Error('requestLEScan is missing. Enable chrome://flags → Experimental Web Platform features, or use the APK build for full scanning.');
     }
     try {
-      this.webScan = await bt.requestLEScan({ acceptAllAdvertisements: true });
+      this.webScan = await bt.requestLEScan({ acceptAllAdvertisements: true, keepRepeatedDevices: true });
     } catch (e) {
       throw new Error(`LE scan denied: ${(e as Error).message}. Grant the Bluetooth permission prompt.`);
     }
@@ -185,16 +234,21 @@ export class BleScanner {
         manufacturerData?: unknown;
         serviceData?: unknown;
       };
-      if (typeof e.rssi !== 'number' || !isFinite(e.rssi)) return; // never emit placeholder RSSI
+      if (typeof e.rssi !== 'number' || !isFinite(e.rssi) || e.rssi >= 0 || e.rssi < -127) return; // never emit placeholder RSSI
+      const deviceId = e.device?.id;
       this.handler(
-        parseAdvertisement({
-          deviceId: e.device?.id,
-          name: e.device?.name ?? e.name,
-          rssi: e.rssi,
-          txPower: e.txPower,
-          manufacturerData: e.manufacturerData,
-          serviceData: e.serviceData,
-        }),
+        parseAdvertisement(
+          {
+            deviceId,
+            name: e.device?.name ?? e.name,
+            rssi: this.smoothRssi(deviceId, e.rssi),
+            txPower: e.txPower,
+            manufacturerData: e.manufacturerData,
+            serviceData: e.serviceData,
+          },
+          this.calibration.pathLossN,
+          this.calibration.measuredPower,
+        ),
       );
     };
     this.webBt.addEventListener('advertisementreceived', this.webListener);
@@ -224,6 +278,7 @@ export class BleScanner {
         /* ignore */
       }
     }
+    this.rssiEma.clear();
   }
 }
 

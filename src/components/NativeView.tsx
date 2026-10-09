@@ -13,7 +13,7 @@ const MATRIX: Array<[string, string, string, string]> = [
   ['Background scanning', 'No', 'Yes (foreground service)', 'No'],
   ['iBeacon / Eddystone parse', 'Yes', 'Yes', 'Yes'],
   ['Distance model', 'RSSI path-loss', 'RSSI path-loss + calibration', 'RSSI path-loss'],
-  ['Bearing source', 'Compass + imports', 'Fused compass + imports', 'Compass + imports'],
+  ['Bearing source', 'Verified imports only', 'Native compass (orientation) + verified imports', 'Verified imports only'],
   ['GPS', 'Browser geolocation', 'Fused location (high accuracy)', 'OS geolocation'],
   ['Offline use', 'Yes (local-first)', 'Yes (local-first)', 'Yes (local-first)'],
   ['Install', 'HTTPS URL', 'APK sideload / store', 'Setup EXE'],

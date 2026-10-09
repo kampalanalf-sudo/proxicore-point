@@ -7,7 +7,7 @@ import { scanner } from './ble';
 import { mergeObservation, workspaceFingerprint } from './ledger';
 import { getFix, startGeoWatch, stopGeoWatch } from './geo';
 import { isConfigured, pullWorkspaces, pushWorkspace, subscribeRealtime, testConnection } from './supabase';
-import { getHeading, startHeadingWatch } from './heading';
+import { startHeadingWatch, stopHeadingWatch } from './heading';
 import { uid } from './util';
 
 export type CloudState = 'off' | 'idle' | 'syncing' | 'ok' | 'error';
@@ -112,19 +112,14 @@ const MAX_OBS = 5000;
 
 function ingest(partial: Omit<Observation, 'id' | 'ts' | 'source'>, source: ObsSource): void {
   const fix = getFix();
-  // Live bearing = device compass heading at the moment of sighting
-  // (source = operator's fused compass; ordinary BLE has no AoA).
-  let bearing = partial.bearing;
-  if (source === 'live' && bearing === undefined && state.settings.captureBearing) {
-    const h = getHeading();
-    if (h !== null) bearing = Math.round(h);
-  }
+  // A scanner's compass direction is not a target bearing. Generic BLE adverts
+  // expose no angle-of-arrival, so live observations deliberately retain no
+  // bearing unless an external/native direction-finding source supplied one.
   const o: Observation = {
     ...partial,
     id: uid(),
     ts: Date.now(),
     source,
-    bearing,
     lat: partial.lat ?? fix?.lat,
     lon: partial.lon ?? fix?.lon,
   };
@@ -160,18 +155,23 @@ export async function startScan(): Promise<void> {
   if (state.scanning) return;
   set({ scanning: true, scanError: null });
   void startGeoWatch();
-  startHeadingWatch();
+  void startHeadingWatch();
   try {
-    await scanner.start((partial) => ingest(partial, 'live'));
+    await scanner.start(
+      (partial) => ingest(partial, 'live'),
+      { pathLossN: state.settings.pathLossN, measuredPower: state.settings.measuredPower },
+    );
   } catch (e) {
     set({ scanning: false, scanError: (e as Error).message });
     stopGeoWatch();
+    stopHeadingWatch();
   }
 }
 
 export function stopScan(): void {
   void scanner.stop();
   stopGeoWatch();
+  stopHeadingWatch();
   set({ scanning: false });
 }
 

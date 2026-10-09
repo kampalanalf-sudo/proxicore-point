@@ -17,8 +17,8 @@ CI: `.github/workflows/build-android.yml` builds `app-debug.apk` on every push a
 uploads it as the `app-debug-apk` artifact.
 
 Does the APK give richer data? **Yes, substantially** — unfiltered scan, every packet,
-real MACs, complete AD structures, background scanning, fused GPS + compass, no
-HTTPS/flag limits.
+real MACs, complete AD structures, background scanning, fused GPS + native compass
+orientation, no HTTPS/flag limits. A compass orientation is not a BLE target bearing; standard BLE has no AoA.
 
 ## Windows EXE (Electron)
 

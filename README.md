@@ -5,7 +5,7 @@ Live BLE scanning, identity ledger, Groq analysis and an admin P.O.I.N.T. operat
 ## What it does
 
 - **Production SCAN / STOP radar** using Web Bluetooth `requestLEScan` (Chrome/Edge, HTTPS or localhost). No simulated devices.
-- **Distance from RSSI path-loss** with iBeacon / Eddystone calibration when present. Bearings are source-reported only — ordinary BLE cannot measure direction without AoA hardware.
+- **Live RSSI range estimates** with iBeacon / Eddystone calibration when present, continuous packets and short smoothing. The APK's native compass is shown as scanner orientation only; target bearings require imported data or AoA-capable hardware.
 - **Identity ledger** that merges repeats on fingerprint, device ID, iBeacon UUID+major/minor, Eddystone UID and payload hashes. Rotating `Person-` / `BLE-` labels stay separate unless a stable token matches.
 - **Admin P.O.I.N.T. view**: combined identities from every scanning console, juxtaposed over an OpenStreetMap around the admin's live GPS.
 - **Groq live analysis** (`llama-3.3-70b-versatile`) over a session snapshot.

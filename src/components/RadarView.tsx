@@ -34,8 +34,8 @@ function toBlips(identities: Identity[], now: number): Blip[] {
       angle = id.bearing;
       hasBearing = true;
     } else {
-      // No bearing reported: pin to a deterministic pseudo-angle so the blip is
-      // still visible, drawn hollow to mark "no direction data".
+      // No target direction reported: pin to a deterministic pseudo-angle so the
+      // blip remains visible. The hollow marker explicitly means "direction unknown".
       angle = parseInt(hashStr(id.id).slice(0, 6), 16) % 360;
     }
     out.push({ id, dist, angle, hasBearing, age });
@@ -207,19 +207,20 @@ export function RadarView() {
   const bearingCount = recent.filter((b) => b.bearing != null).length;
 
   return (
-    <Panel title="Live radar — bearing × distance scope">
+    <Panel title="Live radar — RSSI range scope">
       <div className="grid gap-3 sm:grid-cols-4">
         <Stat label="Range" value={`${range} m`} accent />
         <Stat label="On scope" value={String(recent.length)} />
-        <Stat label="With bearing" value={String(bearingCount)} />
+        <Stat label="Verified bearings" value={String(bearingCount)} />
         <Stat label="Phone heading" value={heading !== null ? `${Math.round(heading)}°` : '—'} />
       </div>
       <div className="mt-3 flex justify-center">
         <canvas ref={canvasRef} className="rounded-full border border-slate-800" />
       </div>
       <p className="mt-3 font-mono text-[10px] leading-relaxed text-slate-500">
-        Solid blips carry a bearing (device compass heading at sighting, or imported). Hollow blips have signal but no
-        direction data — sweep the phone toward the target to capture one. Centre = this console; 0° = true north.
+        Range is estimated from smoothed RSSI. Solid blips carry a verified target bearing from an import or AoA-capable
+        source; hollow blips have signal but no target direction. The blue line is your phone&apos;s live compass heading,
+        not a bearing to every device. Centre = this console; 0° = north.
       </p>
     </Panel>
   );

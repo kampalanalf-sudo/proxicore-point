@@ -16,15 +16,18 @@ export function uid(): string {
 }
 
 /**
- * RSSI path-loss distance estimate.
- * With a calibrated TX power (iBeacon / Eddystone) use it as the 1 m reference,
- * otherwise fall back to a generic -59 dBm measured power. Exponent N = 2 free-space.
+ * RSSI path-loss range estimate in metres.
+ * `referencePower` is the advertised/calibrated RSSI at 1 m when present, or the
+ * operator's site calibration. This is a range estimate, not a GPS/AoA fix.
  */
-export function rssiToDistance(rssi: number, txPower?: number, n = 2): number {
-  const ref = typeof txPower === 'number' && txPower < 0 ? txPower : -59;
-  if (rssi >= ref) return 0.1;
-  const d = Math.pow(10, (ref - rssi) / (10 * n));
-  return Math.min(Math.max(d, 0.1), 200);
+export function rssiToDistance(rssi: number, referencePower = -59, n = 2): number | undefined {
+  if (!isFinite(rssi) || rssi >= 0 || rssi < -127) return undefined;
+  const ref = isFinite(referencePower) && referencePower < 0 && referencePower >= -127 ? referencePower : -59;
+  const exponent = isFinite(n) && n > 0 ? n : 2;
+  const d = Math.pow(10, (ref - rssi) / (10 * exponent));
+  // Do not force stronger-than-reference signals to a single 10 cm value: that
+  // was another source of identical-looking near-device ranges.
+  return Math.min(Math.max(d, 0.2), 200);
 }
 
 export function fmtDist(m?: number): string {

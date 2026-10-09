@@ -95,10 +95,10 @@ export function MapView() {
         fillOpacity: 0.25,
       })
         .bindPopup(
-          `<b style="font-family:monospace">${p.label}</b><br/>operator: ${p.operator}<br/>adverts: ${p.count} · seen ${fmtAgo(p.lastSeen)}${p.dist != null ? `<br/>dist ${fmtDist(p.dist)}` : ''}${p.bearing != null ? `<br/>bearing ${p.bearing}° (source-reported)` : ''}`,
+          `<b style="font-family:monospace">${p.label}</b><br/>operator: ${p.operator}<br/>adverts: ${p.count} · seen ${fmtAgo(p.lastSeen)}${p.dist != null ? `<br/>dist ${fmtDist(p.dist)}` : ''}${p.bearing != null ? `<br/>bearing ${p.bearing}° (verified source)` : ''}`,
         )
         .addTo(layer);
-      // Source-reported bearing ray (never derived).
+      // Verified target-bearing ray (never inferred from the scanner compass).
       if (p.bearing != null && p.dist != null) {
         const rad = (p.bearing * Math.PI) / 180;
         const dLat = (p.dist * Math.cos(rad)) / 111320;
@@ -162,7 +162,7 @@ export function MapView() {
       >
         <div ref={divRef} className="h-[62vh] w-full overflow-hidden rounded-lg border border-slate-800" />
         <p className="mt-2 font-mono text-[10px] text-slate-500">
-          Cloud refresh: 15 s + realtime. Markers: amber = rotating identity, green = stable token. Bearing rays are source-reported only.
+          Cloud refresh: 15 s + realtime. Markers: amber = rotating identity, green = stable token. Bearing rays require a verified target-bearing source.
         </p>
       </Panel>
       <Panel title={`Combined workspaces (${s.cloudWorkspaces.length + 1})`}>
