@@ -49,4 +49,3 @@ Does the APK give richer data? **Yes, substantially** — unfiltered scan, every
 Install with `npm install`, run with `npm run dev`, build with `npm run build` (single-file `dist/index.html`).
 
 To host on Vercel: push this repo to GitHub, then in Vercel → Add New Project → import the repo → framework preset **Vite** → build command `npm run build`, output `dist`. Add `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in Vercel → Environment Variables if you want cloud pre-configured. The Groq key is entered in-app per user.
-# proxicore-point

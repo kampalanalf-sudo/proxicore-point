@@ -1,62 +1,91 @@
-// Groq live analysis (llama-3.3-70b-versatile) over a session snapshot.
+import type { TrackedDevice } from './identity';
+import { identitySummary } from './identity';
+import type { Observation } from './data';
 
-import type { Identity } from './types';
-import { avgRssi, sortIdentities } from './ledger';
-import { fmtDist } from './util';
+const ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const MODEL = 'llama-3.3-70b-versatile';
 
-export function buildSnapshot(identities: Identity[], scanSeconds: number): string {
-  const list = sortIdentities(identities).slice(0, 40);
-  const lines = list.map((id) => {
-    const tokens =
-      id.tokenKind === 'ibeacon'
-        ? 'iBeacon'
-        : id.tokenKind === 'eddystone'
-          ? 'Eddystone-UID'
-          : id.tokenKind === 'address'
-            ? 'address-stable'
-            : id.tokenKind === 'payload'
-              ? 'payload-hash'
-              : 'rotating';
-    return [
-      `- ${id.label} [${tokens}] adverts=${id.count} rssiAvg=${avgRssi(id).toFixed(0)}dBm`,
-      ` dist=${fmtDist(id.distLast)} distMin=${fmtDist(id.distMin)}`,
-      id.bearing != null ? ` bearing=${id.bearing}°` : '',
-      id.names.length ? ` names=${id.names.join('/')}` : '',
-    ].join('');
-  });
-  return [
-    `Session: ${Math.round(scanSeconds)}s of scanning, ${identities.length} merged identities.`,
-    'Identities (most recently seen first):',
-    ...lines,
-  ].join('\n');
+export interface AiFinding {
+  heading: string;
+  body: string;
 }
 
-export async function groqAnalyze(apiKey: string, snapshot: string): Promise<string> {
-  if (!apiKey) throw new Error('No Groq API key set — add one in Settings.');
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+function compact(devices: TrackedDevice[], records: Observation[]) {
+  const summary = identitySummary(devices);
+  return {
+    observations: records.length,
+    uniqueIdentities: summary.unique,
+    repeatedIdentities: summary.repeats,
+    mergedAliases: summary.merged,
+    highConfidenceIds: summary.highConfidence,
+    closestMeters: devices.reduce((min, d) => d.estimatedDistance !== null && d.estimatedDistance < min ? d.estimatedDistance : min, 999),
+    devices: devices.slice(0, 40).map((d) => ({
+      name: d.name,
+      aliases: d.aliases,
+      kind: d.kind,
+      appearances: d.appearances,
+      rssi: d.averageRssi,
+      estimatedM: d.estimatedDistance,
+      bearing: d.estimatedBearing,
+      identity: d.identitySources,
+      confidence: d.identityConfidence,
+      format: d.latest.beacon?.format,
+    })),
+  };
+}
+
+export async function analyzeWithGroq(apiKey: string, devices: TrackedDevice[], records: Observation[], onDelta: (text: string) => void, signal?: AbortSignal): Promise<string> {
+  const key = apiKey.trim();
+  if (!key) throw new Error('Add a Groq API key in Settings to run live analysis.');
+  const payload = compact(devices, records);
+  const response = await fetch(ENDPOINT, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
+    signal,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      temperature: 0.3,
+      model: MODEL,
+      stream: true,
+      temperature: 0.15,
       max_tokens: 900,
       messages: [
         {
           role: 'system',
-          content:
-            'You are a BLE operations analyst for ProxiCore POINT. Interpret the scan snapshot: rank which identities look like tracked persons of interest vs static infrastructure, flag rotating-address devices, note closest approach distances, and give 3 concrete operator recommendations. Remember: ordinary BLE cannot measure bearing without AoA hardware, and broadcast names are not proof of identity.',
+          content: 'You are a Bluetooth Low Energy signal analyst. Write concise, operational findings. Never identify people. Person- labels are software names, not humans. RSSI distance is an estimate. BLE RSSI cannot measure bearing without AoA hardware. Do not invent MAC addresses, owners, or locations. Use short markdown headings.',
         },
-        { role: 'user', content: snapshot },
+        {
+          role: 'user',
+          content: `Analyze this ProxiCore POINT session. Call out repeated device identities (same fingerprint/UUID/payload across names), ranging confidence, and anything that looks like a rotating identifier.\n\n${JSON.stringify(payload)}`,
+        },
       ],
     }),
   });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Groq error ${res.status}: ${body.slice(0, 200)}`);
+  if (!response.ok) {
+    const error = await response.text();
+    if (response.status === 401) throw new Error('Groq rejected the API key. Check it in Settings.');
+    if (response.status === 429) throw new Error('Groq rate-limited this request. Wait a moment and try again.');
+    throw new Error(error.slice(0, 180) || `Groq request failed (${response.status}).`);
   }
-  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  return data.choices?.[0]?.message?.content ?? '(empty response)';
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Streaming is not available in this browser.');
+  const decoder = new TextDecoder();
+  let full = '';
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split('\n');
+    buffer = chunks.pop() || '';
+    for (const line of chunks) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const data = trimmed.slice(5).trim();
+      if (data === '[DONE]') continue;
+      try {
+        const token = JSON.parse(data).choices?.[0]?.delta?.content;
+        if (typeof token === 'string') { full += token; onDelta(full); }
+      } catch { /* Ignore keep-alive lines. */ }
+    }
+  }
+  return full.trim() || 'No analysis text was returned.';
 }
